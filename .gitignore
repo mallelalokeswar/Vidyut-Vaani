@@ -1,0 +1,29 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.db
+instance/
+.env
+.env.*
+!.env.example
+
+# Flutter/Dart
+.dart_tool/
+.flutter-plugins*
+.packages
+build/
+coverage/
+
+# IDE and editor files
+.idea/
+.vscode/
+*.iml
+*.iml.*
+local.properties
+
+# Operating system files
+.DS_Store
+Thumbs.db
