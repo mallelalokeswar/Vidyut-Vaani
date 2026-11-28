@@ -43,6 +43,7 @@ class TestingConfig(BaseConfig):
 
 class ProductionConfig(BaseConfig):
     DEBUG = False
+
     _raw_db_url = os.getenv("DATABASE_URL") or ""
     SQLALCHEMY_DATABASE_URI = (
         _raw_db_url.replace("postgres://", "postgresql://", 1)
