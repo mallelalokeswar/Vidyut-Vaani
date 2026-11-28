@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "487571832111",
+    "project_id": "vidyut-vaani-app-2026",
+    "storage_bucket": "vidyut-vaani-app-2026.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:487571832111:android:b94968a0b119aa952df5da",
+        "android_client_info": {
+          "package_name": "com.example.vidyut_vaani"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBzM7Ms1Te2pCLg1lRR4m3HDcRPrDDRj2A"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
