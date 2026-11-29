@@ -10,6 +10,10 @@ instance/
 .env.*
 !.env.example
 
+# Firebase service account keys — NEVER commit these
+serviceAccountKey.json
+*-firebase-adminsdk-*.json
+
 # Flutter/Dart
 .dart_tool/
 .flutter-plugins*
