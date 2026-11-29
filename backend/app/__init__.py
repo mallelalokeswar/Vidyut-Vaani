@@ -80,4 +80,19 @@ def create_app(config_name: str = "development") -> Flask:
     def revoked_token_callback(jwt_header, jwt_data):
         return {"error": "Token revoked", "message": "Token has been revoked."}, 401
 
+    # Global exception handler so Vercel returns JSON instead of FUNCTION_INVOCATION_FAILED
+    @app.errorhandler(Exception)
+    def handle_exception(e):
+        from werkzeug.exceptions import HTTPException
+        if isinstance(e, HTTPException):
+            return jsonify({
+                "error": e.name,
+                "message": e.description
+            }), e.code
+        return jsonify({
+            "error": "Server Error",
+            "message": str(e),
+            "type": type(e).__name__
+        }), 500
+
     return app

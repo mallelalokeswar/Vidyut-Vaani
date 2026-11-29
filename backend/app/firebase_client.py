@@ -65,8 +65,15 @@ def get_db() -> Any:
     if _firestore_client is not None:
         return _firestore_client
     init_firebase()
-    _firestore_client = firestore.client()
-    return _firestore_client
+    try:
+        _firestore_client = firestore.client()
+        return _firestore_client
+    except Exception as e:
+        raise RuntimeError(
+            "Firestore client could not be initialized on the server. "
+            "Please add FIREBASE_CREDENTIALS_JSON to your Vercel Environment Variables. "
+            f"Details: {e}"
+        ) from e
 
 
 def get_auth():
