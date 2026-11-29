@@ -1,12 +1,12 @@
 """
-Field operator routes.
+Field operator routes (Firestore-backed).
 """
 from datetime import datetime
-from flask import Blueprint, request, jsonify
-from flask_jwt_extended import get_jwt_identity
-from app.utils.decorators import operator_required
-from app.utils.validators import paginated_response
+from flask import Blueprint, jsonify, request
+
 from app.services.complaint_service import ComplaintService
+from app.utils.decorators import get_current_user_id, operator_required
+from app.utils.validators import paginated_response
 
 operator_bp = Blueprint("operator", __name__)
 
@@ -16,38 +16,50 @@ ALLOWED_STATUSES = {"in_progress", "resolved", "closed"}
 @operator_bp.route("/dashboard", methods=["GET"])
 @operator_required
 def dashboard():
-    user_id = int(get_jwt_identity())
+    user_id = get_current_user_id()
     pagination = ComplaintService.get_operator_complaints(user_id, page=1, per_page=5)
-    return jsonify(
-        {
-            "assigned_complaints": pagination.total,
-            "recent": [c.to_dict() for c in pagination.items],
-        }
-    ), 200
+    return (
+        jsonify(
+            {
+                "assigned_complaints": pagination.total,
+                "recent": [c.to_dict() for c in pagination.items],
+            }
+        ),
+        200,
+    )
 
 
 @operator_bp.route("/complaints", methods=["GET"])
 @operator_required
 def list_complaints():
-    user_id = int(get_jwt_identity())
+    user_id = get_current_user_id()
     page = request.args.get("page", 1, type=int)
     per_page = request.args.get("per_page", 20, type=int)
-    pagination = ComplaintService.get_operator_complaints(user_id, page=page, per_page=per_page)
+    pagination = ComplaintService.get_operator_complaints(
+        user_id, page=page, per_page=per_page
+    )
     return jsonify(paginated_response(pagination, "complaints")), 200
 
 
-@operator_bp.route("/complaints/<int:complaint_id>/status", methods=["PATCH"])
+@operator_bp.route("/complaints/<string:complaint_id>/status", methods=["PATCH"])
 @operator_required
 def update_status(complaint_id):
-    from app.models.complaint import Complaint
-    user_id = int(get_jwt_identity())
+    user_id = get_current_user_id()
     data = request.get_json(silent=True) or {}
     new_status = data.get("status", "")
     if new_status not in ALLOWED_STATUSES:
-        return jsonify({"error": f"Operators may only set status to: {', '.join(ALLOWED_STATUSES)}."}), 400
+        return (
+            jsonify(
+                {
+                    "error": f"Operators may only set status to: {', '.join(sorted(ALLOWED_STATUSES))}."
+                }
+            ),
+            400,
+        )
 
-    # Ensure operator owns this complaint
-    complaint = Complaint.query.get_or_404(complaint_id)
+    complaint = ComplaintService.get_by_id(complaint_id)
+    if not complaint:
+        return jsonify({"error": "Complaint not found."}), 404
     if complaint.assigned_operator_id != user_id:
         return jsonify({"error": "You are not assigned to this complaint."}), 403
 

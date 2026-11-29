@@ -1,27 +1,46 @@
 """
-Audit log model for tracking administrative actions.
+Audit log model (Firestore-backed).
 """
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from app import db
+from typing import Any, Dict, Optional
+
+from app.models.user import _parse_dt
 
 
-class AuditLog(db.Model):
-    __tablename__ = "audit_logs"
+@dataclass
+class AuditLog:
+    id: str
+    action: str
+    resource_type: str
+    user_id: Optional[str] = None
+    resource_id: Optional[str] = None
+    details: Dict[str, Any] = field(default_factory=dict)
+    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
-    id = db.Column(db.Integer, primary_key=True)
-    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True)
-    action = db.Column(db.String(100), nullable=False)
-    resource_type = db.Column(db.String(50), nullable=True)
-    resource_id = db.Column(db.Integer, nullable=True)
-    details = db.Column(db.JSON, nullable=True)
-    ip_address = db.Column(db.String(45), nullable=True)
-    created_at = db.Column(
-        db.DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
-    )
+    @classmethod
+    def from_dict(cls, doc_id: str, data: Dict[str, Any]) -> "AuditLog":
+        return cls(
+            id=doc_id,
+            user_id=data.get("user_id"),
+            action=data.get("action", ""),
+            resource_type=data.get("resource_type", ""),
+            resource_id=data.get("resource_id"),
+            details=data.get("details") or {},
+            created_at=_parse_dt(data.get("created_at")) or datetime.now(timezone.utc),
+        )
 
-    user = db.relationship("User", back_populates="audit_logs")
+    def to_firestore(self) -> Dict[str, Any]:
+        return {
+            "user_id": self.user_id,
+            "action": self.action,
+            "resource_type": self.resource_type,
+            "resource_id": self.resource_id,
+            "details": self.details,
+            "created_at": self.created_at,
+        }
 
-    def to_dict(self):
+    def to_dict(self) -> Dict[str, Any]:
         return {
             "id": self.id,
             "user_id": self.user_id,
@@ -29,6 +48,5 @@ class AuditLog(db.Model):
             "resource_type": self.resource_type,
             "resource_id": self.resource_id,
             "details": self.details,
-            "ip_address": self.ip_address,
             "created_at": self.created_at.isoformat(),
         }

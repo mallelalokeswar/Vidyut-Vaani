@@ -11,7 +11,6 @@ import firebase_admin
 from firebase_admin import auth as fb_auth, credentials, firestore
 from flask import current_app
 
-
 _firestore_client: Optional[Any] = None
 
 
@@ -36,15 +35,22 @@ def init_firebase(app=None) -> None:
 
     cred = None
     if cred_json:
-        cred = credentials.Certificate(json.loads(cred_json))
+        try:
+            cred = credentials.Certificate(json.loads(cred_json))
+        except Exception as e:
+            print(f"Warning: Failed to parse FIREBASE_CREDENTIALS_JSON: {e}")
     elif cred_path and os.path.exists(cred_path):
         cred = credentials.Certificate(cred_path)
 
     options = {"projectId": project_id}
-    if cred is not None:
-        firebase_admin.initialize_app(cred, options)
-    else:
-        firebase_admin.initialize_app(options=options)
+    try:
+        if cred is not None:
+            firebase_admin.initialize_app(cred, options)
+        else:
+            firebase_admin.initialize_app(options=options)
+    except ValueError:
+        # App may already exist
+        pass
 
 
 def set_firestore_client(client: Any) -> None:

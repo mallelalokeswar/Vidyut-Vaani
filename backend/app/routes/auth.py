@@ -1,20 +1,18 @@
 """
-Authentication routes — register, login, refresh, logout, verify.
+Authentication routes — register, login, Firebase session verification, refresh, logout.
 """
-from flask import Blueprint, request, jsonify
-from flask_jwt_extended import (
-    jwt_required,
-    get_jwt,
-    get_jwt_identity,
-    get_current_user,
-)
+from flask import Blueprint, jsonify, request
+from flask_jwt_extended import get_jwt, get_jwt_identity, jwt_required
+
+from app.firebase_client import get_auth
+from app.models.user import UserRole
 from app.services.auth_service import AuthService
+from app.utils.decorators import _authenticate_request, get_current_user_id
 from app.utils.validators import (
     validate_email,
-    validate_username,
     validate_password_strength,
+    validate_username,
 )
-from app.models.user import UserRole
 
 auth_bp = Blueprint("auth", __name__)
 
@@ -23,7 +21,7 @@ VALID_ROLES = {r.value for r in UserRole}
 
 @auth_bp.route("/register", methods=["POST"])
 def register():
-    """Public endpoint — citizen self-registration."""
+    """Public endpoint — citizen self-registration (Firebase Auth + Firestore)."""
     data = request.get_json(silent=True) or {}
     errors = []
 
@@ -37,7 +35,7 @@ def register():
     if not validate_email(email):
         errors.append("A valid email address is required.")
     if not validate_username(username):
-        errors.append("Username must be 3–30 alphanumeric characters or underscores.")
+        errors.append("Username must be 3-30 alphanumeric characters or underscores.")
     pw_errors = validate_password_strength(password)
     if pw_errors:
         errors.extend(pw_errors)
@@ -66,11 +64,11 @@ def register():
 def login():
     """
     Authenticate user and return JWT tokens.
-    The 'role' field is what the user selected on the frontend.
-    The backend verifies the actual stored role matches.
     """
     data = request.get_json(silent=True) or {}
-    identifier = (data.get("identifier") or data.get("email") or data.get("username") or "").strip()
+    identifier = (
+        data.get("identifier") or data.get("email") or data.get("username") or ""
+    ).strip()
     password = data.get("password") or ""
     requested_role = (data.get("role") or "").strip()
 
@@ -78,7 +76,10 @@ def login():
         return jsonify({"error": "identifier/email, password and role are required."}), 400
 
     if requested_role not in VALID_ROLES:
-        return jsonify({"error": f"Invalid role. Allowed: {', '.join(sorted(VALID_ROLES))}."}), 400
+        return (
+            jsonify({"error": f"Invalid role. Allowed: {', '.join(sorted(VALID_ROLES))}."}),
+            400,
+        )
 
     ip = request.remote_addr
     try:
@@ -88,18 +89,56 @@ def login():
             requested_role=requested_role,
             ip=ip,
         )
-        return jsonify(
-            {
-                "message": "Login successful.",
-                "access_token": access_token,
-                "refresh_token": refresh_token,
-                "user": user.to_dict(),
-            }
-        ), 200
+        return (
+            jsonify(
+                {
+                    "message": "Login successful.",
+                    "access_token": access_token,
+                    "refresh_token": refresh_token,
+                    "user": user.to_dict(),
+                }
+            ),
+            200,
+        )
     except PermissionError as exc:
         return jsonify({"error": str(exc)}), 403
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 401
+
+
+@auth_bp.route("/verify-session", methods=["POST"])
+def verify_session():
+    """
+    Verify a Firebase ID token from the client SDK and validate the requested role.
+    """
+    auth_header = request.headers.get("Authorization", "")
+    if not auth_header.startswith("Bearer "):
+        return jsonify({"error": "Unauthorized", "message": "Missing Bearer token."}), 401
+
+    token = auth_header.split(" ", 1)[1].strip()
+    data = request.get_json(silent=True) or {}
+    requested_role = (data.get("role") or "").strip()
+
+    if requested_role and requested_role not in VALID_ROLES:
+        return (
+            jsonify({"error": f"Invalid role. Allowed: {', '.join(sorted(VALID_ROLES))}."}),
+            400,
+        )
+
+    try:
+        decoded = get_auth().verify_id_token(token)
+        user = AuthService.verify_role_session(
+            uid=decoded["uid"],
+            requested_role=requested_role,
+            ip=request.remote_addr,
+        )
+        return jsonify({"message": "Session verified.", "user": user.to_dict()}), 200
+    except PermissionError as exc:
+        return jsonify({"error": str(exc)}), 403
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 404
+    except Exception as exc:
+        return jsonify({"error": "Invalid Firebase token.", "message": str(exc)}), 401
 
 
 @auth_bp.route("/refresh", methods=["POST"])
@@ -109,7 +148,7 @@ def refresh():
     claims = get_jwt()
     if AuthService.is_token_revoked(None, claims):
         return jsonify({"error": "Token has been revoked."}), 401
-    user_id = int(get_jwt_identity())
+    user_id = str(get_jwt_identity())
     try:
         access_token = AuthService.refresh_token(user_id, claims)
         return jsonify({"access_token": access_token}), 200
@@ -122,32 +161,29 @@ def refresh():
 def logout():
     """Revoke the presented token (access or refresh)."""
     jwt_data = get_jwt()
-    user_id = int(get_jwt_identity())
+    user_id = str(get_jwt_identity())
     AuthService.logout(jwt_data["jti"], jwt_data["type"], user_id)
     return jsonify({"message": "Logged out successfully."}), 200
 
 
 @auth_bp.route("/me", methods=["GET"])
-@jwt_required()
 def me():
     """Return the currently authenticated user's profile."""
-    from app.models.user import User
-    user_id = int(get_jwt_identity())
-    user = User.query.get_or_404(user_id)
+    err = _authenticate_request()
+    if err is not None:
+        return err
+    user_id = get_current_user_id()
+    user = AuthService.get_user_by_id(user_id)
+    if not user:
+        return jsonify({"error": "User not found."}), 404
     return jsonify({"user": user.to_dict()}), 200
 
 
 @auth_bp.route("/forgot-password", methods=["POST"])
 def forgot_password():
-    """
-    Initiate password reset.
-    In production, send an email with a signed reset link.
-    """
+    """Initiate password reset."""
     data = request.get_json(silent=True) or {}
     email = (data.get("email") or "").strip()
     if not validate_email(email):
         return jsonify({"error": "A valid email address is required."}), 400
-    # Always return success to prevent user enumeration
-    return jsonify(
-        {"message": "If that email is registered, a reset link has been sent."}
-    ), 200
+    return jsonify({"message": "If an account exists, a reset link has been sent."}), 200

@@ -1,25 +1,33 @@
 """
-Complaint service — CRUD and status management.
+Complaint service — Firestore CRUD and status management.
 """
 import random
 import string
 from datetime import datetime, timezone
-from app import db
-from app.models.complaint import Complaint, ComplaintStatus, ComplaintPriority
+from typing import Optional
+from google.cloud.firestore_v1 import FieldFilter
+
+from app.firebase_client import FirestorePagination, get_db, paginate_items
 from app.models.audit_log import AuditLog
+from app.models.complaint import Complaint, ComplaintPriority, ComplaintStatus
 
 
-def _generate_complaint_number():
+def _generate_complaint_number() -> str:
     chars = string.ascii_uppercase + string.digits
     suffix = "".join(random.choices(chars, k=6))
     return f"VV-{datetime.now(timezone.utc).strftime('%Y%m')}-{suffix}"
 
 
 class ComplaintService:
+    COL = "complaints"
+    AUDIT_COL = "audit_logs"
 
-    @staticmethod
-    def create_complaint(reporter_id: int, data: dict) -> Complaint:
+    @classmethod
+    def create_complaint(cls, reporter_id: str, data: dict) -> Complaint:
+        now = datetime.now(timezone.utc)
+        doc_ref = get_db().collection(cls.COL).document()
         complaint = Complaint(
+            id=doc_ref.id,
             complaint_number=_generate_complaint_number(),
             title=data["title"],
             description=data["description"],
@@ -29,79 +37,145 @@ class ComplaintService:
             longitude=data.get("longitude"),
             priority=ComplaintPriority(data.get("priority", "medium")),
             reporter_id=reporter_id,
+            created_at=now,
+            updated_at=now,
         )
-        db.session.add(complaint)
-        db.session.commit()
+        doc_ref.set(complaint.to_firestore())
         return complaint
 
-    @staticmethod
-    def get_citizen_complaints(reporter_id: int, page: int = 1, per_page: int = 20):
-        return Complaint.query.filter_by(reporter_id=reporter_id).paginate(
-            page=page, per_page=per_page, error_out=False
-        )
+    @classmethod
+    def get_by_id(cls, complaint_id: str) -> Optional[Complaint]:
+        doc = get_db().collection(cls.COL).document(complaint_id).get()
+        if not doc.exists:
+            return None
+        return Complaint.from_dict(doc.id, doc.to_dict())
 
-    @staticmethod
-    def get_operator_complaints(operator_id: int, page: int = 1, per_page: int = 20):
-        return Complaint.query.filter_by(assigned_operator_id=operator_id).paginate(
-            page=page, per_page=per_page, error_out=False
+    @classmethod
+    def get_citizen_complaints(
+        cls, reporter_id: str, page: int = 1, per_page: int = 20
+    ) -> FirestorePagination:
+        docs = (
+            get_db()
+            .collection(cls.COL)
+            .where(filter=FieldFilter("reporter_id", "==", reporter_id))
+            .stream()
         )
+        items = [Complaint.from_dict(d.id, d.to_dict()) for d in docs]
+        items.sort(key=lambda c: c.created_at, reverse=True)
+        return paginate_items(items, page, per_page)
 
-    @staticmethod
-    def get_all_complaints(page: int = 1, per_page: int = 20, status: str = None):
-        query = Complaint.query
+    @classmethod
+    def get_operator_complaints(
+        cls, operator_id: str, page: int = 1, per_page: int = 20
+    ) -> FirestorePagination:
+        docs = (
+            get_db()
+            .collection(cls.COL)
+            .where(filter=FieldFilter("assigned_operator_id", "==", operator_id))
+            .stream()
+        )
+        items = [Complaint.from_dict(d.id, d.to_dict()) for d in docs]
+        items.sort(key=lambda c: c.created_at, reverse=True)
+        return paginate_items(items, page, per_page)
+
+    @classmethod
+    def get_all_complaints(
+        cls, page: int = 1, per_page: int = 20, status: str = None
+    ) -> FirestorePagination:
+        ref = get_db().collection(cls.COL)
         if status:
-            query = query.filter_by(status=ComplaintStatus(status))
-        return query.order_by(Complaint.created_at.desc()).paginate(
-            page=page, per_page=per_page, error_out=False
-        )
+            ref = ref.where(
+                filter=FieldFilter("status", "==", ComplaintStatus(status).value)
+            )
+        items = [Complaint.from_dict(d.id, d.to_dict()) for d in ref.stream()]
+        items.sort(key=lambda c: c.created_at, reverse=True)
+        return paginate_items(items, page, per_page)
 
-    @staticmethod
+    @classmethod
     def update_complaint_status(
-        complaint_id: int,
+        cls,
+        complaint_id: str,
         new_status: str,
-        updated_by_id: int,
+        updated_by_id: str,
         resolution_notes: str = None,
         estimated_restoration: datetime = None,
-    ) -> Complaint:
-        complaint = Complaint.query.get_or_404(complaint_id)
+    ) -> Optional[Complaint]:
+        doc_ref = get_db().collection(cls.COL).document(complaint_id)
+        doc = doc_ref.get()
+        if not doc.exists:
+            return None
+
+        complaint = Complaint.from_dict(doc.id, doc.to_dict())
         old_status = complaint.status.value
+        now = datetime.now(timezone.utc)
+
+        updates = {
+            "status": ComplaintStatus(new_status).value,
+            "updated_at": now,
+        }
         complaint.status = ComplaintStatus(new_status)
+        complaint.updated_at = now
         if resolution_notes:
+            updates["resolution_notes"] = resolution_notes
             complaint.resolution_notes = resolution_notes
         if estimated_restoration:
+            updates["estimated_restoration"] = estimated_restoration
             complaint.estimated_restoration = estimated_restoration
         if new_status == "resolved":
-            complaint.resolved_at = datetime.now(timezone.utc)
-        db.session.commit()
+            updates["resolved_at"] = now
+            complaint.resolved_at = now
+
+        doc_ref.update(updates)
 
         log = AuditLog(
+            id="",
             user_id=updated_by_id,
             action="COMPLAINT_STATUS_UPDATE",
             resource_type="complaint",
             resource_id=complaint_id,
             details={"from": old_status, "to": new_status},
         )
-        db.session.add(log)
-        db.session.commit()
+        get_db().collection(cls.AUDIT_COL).add(log.to_firestore())
         return complaint
 
-    @staticmethod
-    def assign_operator(complaint_id: int, operator_id: int, assigned_by_id: int) -> Complaint:
-        complaint = Complaint.query.get_or_404(complaint_id)
+    @classmethod
+    def assign_operator(
+        cls, complaint_id: str, operator_id: str, assigned_by_id: str
+    ) -> Optional[Complaint]:
+        doc_ref = get_db().collection(cls.COL).document(complaint_id)
+        doc = doc_ref.get()
+        if not doc.exists:
+            return None
+
+        now = datetime.now(timezone.utc)
+        doc_ref.update(
+            {
+                "assigned_operator_id": operator_id,
+                "status": ComplaintStatus.ASSIGNED.value,
+                "updated_at": now,
+            }
+        )
+        complaint = Complaint.from_dict(doc.id, doc.to_dict())
         complaint.assigned_operator_id = operator_id
         complaint.status = ComplaintStatus.ASSIGNED
-        db.session.commit()
+        complaint.updated_at = now
         return complaint
 
-    @staticmethod
-    def get_stats() -> dict:
-        total = Complaint.query.count()
-        pending = Complaint.query.filter_by(status=ComplaintStatus.PENDING).count()
-        in_progress = Complaint.query.filter_by(status=ComplaintStatus.IN_PROGRESS).count()
-        resolved = Complaint.query.filter_by(status=ComplaintStatus.RESOLVED).count()
-        active_outages = Complaint.query.filter(
-            Complaint.status.in_([ComplaintStatus.PENDING, ComplaintStatus.IN_PROGRESS])
-        ).count()
+    @classmethod
+    def get_stats(cls) -> dict:
+        docs = get_db().collection(cls.COL).stream()
+        total = pending = in_progress = resolved = active_outages = 0
+        for d in docs:
+            total += 1
+            st = (d.to_dict() or {}).get("status")
+            if st == ComplaintStatus.PENDING.value:
+                pending += 1
+                active_outages += 1
+            elif st == ComplaintStatus.IN_PROGRESS.value:
+                in_progress += 1
+                active_outages += 1
+            elif st == ComplaintStatus.RESOLVED.value:
+                resolved += 1
         return {
             "total": total,
             "pending": pending,
