@@ -1,5 +1,3 @@
-import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform, TargetPlatform;
-
 // Core constants for VidyuthVaani
 class AppConstants {
   AppConstants._();
@@ -8,13 +6,11 @@ class AppConstants {
   static const String appTagline =
       'Smart Electricity Services for Every Citizen';
 
-  // Backend base URL — uses 10.0.2.2 on Android emulator, 127.0.0.1 elsewhere
-  static String get baseUrl {
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-      return 'http://10.0.2.2:5000/api';
-    }
-    return 'http://127.0.0.1:5000/api';
-  }
+  // Production Vercel backend URL
+  static const String prodBaseUrl = 'https://vidyut-vaani-oquw.vercel.app/api';
+
+  // Backend base URL — defaults to production Vercel deployment
+  static String get baseUrl => prodBaseUrl;
 
   // Secure storage keys
   static const String accessTokenKey = 'vv_access_token';
