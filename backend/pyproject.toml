@@ -1,3 +1,4 @@
+
 [build-system]
 requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
@@ -26,3 +27,7 @@ dev = [
 
 [project.scripts]
 app = "run:app"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["api*", "app*"]
